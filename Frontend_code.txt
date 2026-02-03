@@ -1,0 +1,418 @@
+import sys
+import re
+from PyQt5.QtWidgets import (QApplication, QMainWindow, QWidget, QVBoxLayout,
+                             QHBoxLayout, QLabel, QPushButton, QListWidget,
+                             QComboBox, QGroupBox, QTextEdit, QListWidgetItem,
+                             QMessageBox, QStatusBar)
+from PyQt5.QtCore import QThread, pyqtSignal, Qt, QTimer
+from PyQt5.QtGui import QFont, QColor
+import serial
+import serial.tools.list_ports
+
+
+class BluetoothWorker(QThread):
+    """Worker thread for handling Bluetooth serial communication"""
+    data_received = pyqtSignal(str)
+    connection_status = pyqtSignal(bool)
+
+    def __init__(self):
+        super().__init__()
+        self.serial_port = None
+        self.is_running = False
+
+    def connect_device(self, port, baudrate=9600):
+        """Connect to HC-05 Bluetooth module"""
+        try:
+            self.serial_port = serial.Serial(port, baudrate, timeout=1)
+            self.is_running = True
+            self.connection_status.emit(True)
+            return True
+        except Exception as e:
+            print(f"Connection error: {e}")
+            self.connection_status.emit(False)
+            return False
+
+    def disconnect_device(self):
+        """Disconnect from Bluetooth module"""
+        self.is_running = False
+        if self.serial_port and self.serial_port.is_open:
+            self.serial_port.close()
+        self.connection_status.emit(False)
+
+    def send_command(self, command):
+        """Send command to STM32 device"""
+        if self.serial_port and self.serial_port.is_open:
+            try:
+                self.serial_port.write(f"{command}\r\n".encode())
+                return True
+            except Exception as e:
+                print(f"Send error: {e}")
+                return False
+        return False
+
+    def run(self):
+        """Main thread loop for receiving data"""
+        while self.is_running:
+            if self.serial_port and self.serial_port.is_open:
+                try:
+                    if self.serial_port.in_waiting > 0:
+                        data = self.serial_port.readline().decode('utf-8', errors='ignore').strip()
+                        if data:
+                            self.data_received.emit(data)
+                except Exception as e:
+                    print(f"Read error: {e}")
+            self.msleep(50)
+
+
+class SmartCartUI(QMainWindow):
+    """Main application window for Smart Cart UI"""
+
+    def __init__(self):
+        super().__init__()
+        self.bt_worker = BluetoothWorker()
+        self.cart_items = []
+        self.total_price = 0.0
+        self.init_ui()
+
+        # Connect signals
+        self.bt_worker.data_received.connect(self.process_bluetooth_data)
+        self.bt_worker.connection_status.connect(self.update_connection_status)
+
+    def init_ui(self):
+        """Initialize the user interface"""
+        self.setWindowTitle("Smart Shopping Cart - Bluetooth Interface")
+        self.setGeometry(100, 100, 900, 700)
+
+        # Central widget
+        central_widget = QWidget()
+        self.setCentralWidget(central_widget)
+        main_layout = QVBoxLayout(central_widget)
+
+        # Connection Group
+        connection_group = self.create_connection_group()
+        main_layout.addWidget(connection_group)
+
+        # Content Layout (Cart + Console)
+        content_layout = QHBoxLayout()
+
+        # Left side - Shopping Cart Display
+        cart_group = self.create_cart_group()
+        content_layout.addWidget(cart_group, 2)
+
+        # Right side - Console/Log
+        console_group = self.create_console_group()
+        content_layout.addWidget(console_group, 1)
+
+        main_layout.addLayout(content_layout)
+
+        # Control Buttons
+        control_layout = self.create_control_buttons()
+        main_layout.addLayout(control_layout)
+
+        # Status Bar
+        self.status_bar = QStatusBar()
+        self.setStatusBar(self.status_bar)
+        self.status_bar.showMessage("Disconnected")
+
+    def create_connection_group(self):
+        """Create connection control group"""
+        group = QGroupBox("Bluetooth Connection")
+        layout = QHBoxLayout()
+
+        # Port selection
+        layout.addWidget(QLabel("Port:"))
+        self.port_combo = QComboBox()
+        self.refresh_ports()
+        layout.addWidget(self.port_combo)
+
+        # Refresh button
+        self.refresh_btn = QPushButton("Refresh")
+        self.refresh_btn.clicked.connect(self.refresh_ports)
+        layout.addWidget(self.refresh_btn)
+
+        # Connect button
+        self.connect_btn = QPushButton("Connect")
+        self.connect_btn.clicked.connect(self.toggle_connection)
+        self.connect_btn.setStyleSheet(
+            "background-color: #4CAF50; color: white; font-weight: bold;")
+        layout.addWidget(self.connect_btn)
+
+        layout.addStretch()
+        group.setLayout(layout)
+        return group
+
+    def create_cart_group(self):
+        """Create shopping cart display group"""
+        group = QGroupBox("Shopping Cart")
+        layout = QVBoxLayout()
+
+        # Cart items list
+        self.cart_list = QListWidget()
+        self.cart_list.setFont(QFont("Courier", 10))
+        layout.addWidget(self.cart_list)
+
+        # Summary section
+        summary_layout = QHBoxLayout()
+
+        # Item count
+        self.item_count_label = QLabel("Items: 0")
+        self.item_count_label.setFont(QFont("Arial", 12, QFont.Bold))
+        summary_layout.addWidget(self.item_count_label)
+
+        summary_layout.addStretch()
+
+        # Total price
+        self.total_label = QLabel("Total: $0.00")
+        self.total_label.setFont(QFont("Arial", 14, QFont.Bold))
+        self.total_label.setStyleSheet("color: #2196F3;")
+        summary_layout.addWidget(self.total_label)
+
+        layout.addLayout(summary_layout)
+        group.setLayout(layout)
+        return group
+
+    def create_console_group(self):
+        """Create console/log group"""
+        group = QGroupBox("Console Log")
+        layout = QVBoxLayout()
+
+        self.console_text = QTextEdit()
+        self.console_text.setReadOnly(True)
+        self.console_text.setFont(QFont("Courier", 9))
+        layout.addWidget(self.console_text)
+
+        # Clear console button
+        clear_btn = QPushButton("Clear Console")
+        clear_btn.clicked.connect(self.console_text.clear)
+        layout.addWidget(clear_btn)
+
+        group.setLayout(layout)
+        return group
+
+    def create_control_buttons(self):
+        """Create control buttons layout"""
+        layout = QHBoxLayout()
+
+        # Get Cart button
+        self.get_cart_btn = QPushButton("Get Cart Data")
+        self.get_cart_btn.clicked.connect(self.request_cart_data)
+        self.get_cart_btn.setEnabled(False)
+        layout.addWidget(self.get_cart_btn)
+
+        # Clear Cart button
+        self.clear_cart_btn = QPushButton("Clear Cart")
+        self.clear_cart_btn.clicked.connect(self.clear_cart)
+        self.clear_cart_btn.setEnabled(False)
+        self.clear_cart_btn.setStyleSheet("background-color: #ff9800;")
+        layout.addWidget(self.clear_cart_btn)
+
+        # Checkout button
+        self.checkout_btn = QPushButton("Checkout")
+        self.checkout_btn.clicked.connect(self.checkout)
+        self.checkout_btn.setEnabled(False)
+        self.checkout_btn.setStyleSheet(
+            "background-color: #4CAF50; color: white; font-weight: bold;")
+        layout.addWidget(self.checkout_btn)
+
+        layout.addStretch()
+
+        return layout
+
+    def refresh_ports(self):
+        """Refresh available serial ports"""
+        self.port_combo.clear()
+        ports = serial.tools.list_ports.comports()
+        for port in ports:
+            self.port_combo.addItem(f"{port.device} - {port.description}")
+
+    def toggle_connection(self):
+        """Toggle Bluetooth connection"""
+        if not self.bt_worker.is_running:
+            # Connect
+            port_text = self.port_combo.currentText()
+            if port_text:
+                port = port_text.split(' - ')[0]
+                self.log_message(f"Connecting to {port}...")
+                if self.bt_worker.connect_device(port):
+                    self.bt_worker.start()
+                    self.log_message("Connected successfully!")
+                else:
+                    self.log_message("Connection failed!")
+                    QMessageBox.warning(self, "Connection Error",
+                                        "Failed to connect to the device.")
+        else:
+            # Disconnect
+            self.bt_worker.disconnect_device()
+            self.bt_worker.wait()
+            self.log_message("Disconnected")
+
+    def update_connection_status(self, connected):
+        """Update UI based on connection status"""
+        if connected:
+            self.connect_btn.setText("Disconnect")
+            self.connect_btn.setStyleSheet(
+                "background-color: #f44336; color: white; font-weight: bold;")
+            self.status_bar.showMessage("Connected")
+            self.status_bar.setStyleSheet(
+                "background-color: #4CAF50; color: white;")
+
+            # Enable control buttons
+            self.get_cart_btn.setEnabled(True)
+            self.clear_cart_btn.setEnabled(True)
+            self.checkout_btn.setEnabled(True)
+        else:
+            self.connect_btn.setText("Connect")
+            self.connect_btn.setStyleSheet(
+                "background-color: #4CAF50; color: white; font-weight: bold;")
+            self.status_bar.showMessage("Disconnected")
+            self.status_bar.setStyleSheet("")
+
+            # Disable control buttons
+            self.get_cart_btn.setEnabled(False)
+            self.clear_cart_btn.setEnabled(False)
+            self.checkout_btn.setEnabled(False)
+
+    def process_bluetooth_data(self, data):
+        """Process received Bluetooth data"""
+        self.log_message(f"RX: {data}")
+
+        # Parse different message types
+        if data.startswith("CART_DATA:"):
+            self.parse_cart_data(data)
+        elif data.startswith("ITEM_"):
+            self.parse_item_data(data)
+        elif data.startswith("ITEM_ADDED:"):
+            item_name = data.split(':')[1].strip()
+            self.log_message(f"✓ Added: {item_name}", color="green")
+        elif data == "ITEM_REMOVED":
+            self.log_message("✗ Item removed", color="orange")
+        elif data == "CART_FULL":
+            QMessageBox.warning(self, "Cart Full", "Shopping cart is full!")
+        elif data == "CART_CLEARED":
+            self.cart_items.clear()
+            self.update_cart_display()
+            self.log_message("Cart cleared", color="blue")
+        elif data.startswith("CHECKOUT:"):
+            self.parse_checkout_data(data)
+        elif data.startswith("RECEIPT_START"):
+            self.log_message("\n=== RECEIPT ===", color="blue")
+        elif data.startswith("RECEIPT_END"):
+            self.log_message("=== END ===\n", color="blue")
+
+    def parse_cart_data(self, data):
+        """Parse CART_DATA message"""
+        # Example: CART_DATA:ITEMS=2,TOTAL=$5.64
+        match = re.search(r'ITEMS=(\d+),TOTAL=\$(\d+\.\d+)', data)
+        if match:
+            items_count = int(match.group(1))
+            total = float(match.group(2))
+            self.total_price = total
+
+            # Clear existing cart items before receiving new data
+            self.cart_items.clear()
+            self.cart_list.clear()
+
+            self.item_count_label.setText(f"Items: {items_count}")
+            self.total_label.setText(f"Total: ${total:.2f}")
+
+    def parse_item_data(self, data):
+        """Parse ITEM_N message"""
+        # Example: ITEM_1:Apple,QTY=1,PRICE=$1.50
+        match = re.search(
+            r'ITEM_\d+:([^,]+),QTY=(\d+),PRICE=\$(\d+\.\d+)', data)
+        if match:
+            name = match.group(1)
+            qty = int(match.group(2))
+            price = float(match.group(3))
+
+            # Add to cart items list
+            self.cart_items.append({
+                'name': name,
+                'qty': qty,
+                'price': price
+            })
+
+            # Add to cart UI display
+            item_text = f"{name} x{qty} - ${price:.2f}"
+            item = QListWidgetItem(item_text)
+            self.cart_list.addItem(item)
+
+    def parse_checkout_data(self, data):
+        """Parse CHECKOUT message"""
+        # Example: CHECKOUT:TOTAL=$5.64,ITEMS=2
+        match = re.search(r'TOTAL=\$(\d+\.\d+),ITEMS=(\d+)', data)
+        if match:
+            total = float(match.group(1))
+            items = int(match.group(2))
+            QMessageBox.information(self, "Checkout Complete",
+                                    f"Thank you for shopping!\n\nTotal: ${total:.2f}\nItems: {items}")
+
+    def update_cart_display(self):
+        """Update cart display"""
+        self.cart_list.clear()
+
+        # Re-populate cart list from cart_items
+        for item in self.cart_items:
+            item_text = f"{item['name']} x{item['qty']} - ${item['price']:.2f}"
+            list_item = QListWidgetItem(item_text)
+            self.cart_list.addItem(list_item)
+
+        self.item_count_label.setText(f"Items: {len(self.cart_items)}")
+        self.total_label.setText(f"Total: ${self.total_price:.2f}")
+
+    def request_cart_data(self):
+        """Request cart data from device"""
+        self.cart_list.clear()
+        self.bt_worker.send_command("GET_CART")
+        self.log_message("TX: GET_CART")
+
+    def clear_cart(self):
+        """Send clear cart command"""
+        reply = QMessageBox.question(self, "Clear Cart",
+                                     "Are you sure you want to clear the cart?",
+                                     QMessageBox.Yes | QMessageBox.No)
+        if reply == QMessageBox.Yes:
+            self.bt_worker.send_command("CLEAR_CART")
+            self.log_message("TX: CLEAR_CART")
+
+    def checkout(self):
+        """Send checkout command"""
+        reply = QMessageBox.question(self, "Checkout",
+                                     "Proceed with checkout?",
+                                     QMessageBox.Yes | QMessageBox.No)
+        if reply == QMessageBox.Yes:
+            self.bt_worker.send_command("CHECKOUT")
+            self.log_message("TX: CHECKOUT")
+
+    def log_message(self, message, color=None):
+        """Add message to console log"""
+        if color:
+            color_map = {
+                "green": "#4CAF50",
+                "red": "#f44336",
+                "blue": "#2196F3",
+                "orange": "#ff9800"
+            }
+            self.console_text.append(
+                f'<span style="color: {color_map.get(color, "black")};">{message}</span>')
+        else:
+            self.console_text.append(message)
+
+    def closeEvent(self, event):
+        """Handle window close event"""
+        if hasattr(self, 'bt_worker') and self.bt_worker.is_running:
+            self.bt_worker.disconnect_device()
+            self.bt_worker.wait()
+        event.accept()
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setStyle('Fusion')  # Modern look
+    window = SmartCartUI()
+    window.show()
+    sys.exit(app.exec_())
+
+
+if __name__ == '__main__':
+    main()
