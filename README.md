@@ -75,22 +75,19 @@ git clone https://github.com/yourusername/SmartCart-BT.git
 
 ```
 
+2. **Hardware Connection**: Wire the components according to the above pin mappings table.
 
-2. **Hardware Connection**: Wire the components according to the [Pin Mapping](https://www.google.com/search?q=%23-pin-mapping) table.
 3. **RFID Tag Setup**:
 * Scan your tags and note the UIDs.
 * Update the `product_database[]` in `main.c` with your specific tag IDs.
-
 
 4. **Build & Flash**:
 * Open the project in **STM32CubeIDE**.
 * Compile and flash to your board.
 
-
 5. **Connect via Phone**:
 * Pair your phone with "SmartCart" (Default PIN: `1234`).
 * Use a Serial Terminal app (like "Serial Bluetooth Terminal" on Android) to view the cart data.
-
 
 
 ---
